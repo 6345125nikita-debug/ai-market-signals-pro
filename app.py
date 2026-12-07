@@ -4,6 +4,20 @@ import otcharts
 from otcharts import Client
 
 otc = Client()
+@app.route("/test-otc")
+def test_otc():
+    try:
+        symbols = otc.symbols("binodex")
+        return jsonify({
+            "status": "ok",
+            "symbols": symbols
+        })
+    except Exception as error:
+        print("OTC TEST ERROR:", repr(error))
+        return jsonify({
+            "status": "error",
+            "message": str(error)
+        }), 500
 from flask import Flask, request, jsonify
 
 app = Flask(__name__)
