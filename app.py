@@ -1,6 +1,9 @@
 import os
 import requests
 import otcharts
+from otcharts import Client
+
+otc = Client()
 from flask import Flask, request, jsonify
 
 app = Flask(__name__)
