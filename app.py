@@ -5,6 +5,12 @@ from otcharts import Client
 
 otc = Client()
 app = Flask(__name__)
+
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+WEBHOOK_SECRET = os.environ["WEBHOOK_SECRET"]
+
+COINBASE_URL = "https://api.exchange.coinbase.com"
+
 @app.route("/test-otc")
 def test_otc():
     try:
@@ -19,13 +25,7 @@ def test_otc():
             "status": "error",
             "message": str(error)
         }), 500
-from flask import Flask, request, jsonify
-BOT_TOKEN = os.environ["BOT_TOKEN"]
-WEBHOOK_SECRET = os.environ["WEBHOOK_SECRET"]
-
-COINBASE_URL = "https://api.exchange.coinbase.com"
-
-
+        
 def send_message(chat_id, text):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     response = requests.post(
