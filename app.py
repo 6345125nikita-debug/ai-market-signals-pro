@@ -107,7 +107,7 @@ def telegram():
     if not chat_id:
         return "OK", 200
 
-    if text == "/start":
+if text == "/start":
 answer = (
 "Привет! 👋\n"
 "AI Market Signals PRO работает.\n\n"
