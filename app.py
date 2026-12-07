@@ -107,24 +107,23 @@ def telegram():
     if not chat_id:
         return "OK", 200
         
-    if text == "/start":
-answer = (
-"Привет! 👋\n"
-"AI Market Signals PRO работает.\n\n"
-"Команды:\n"
-"/signal — BTC-USD, таймфрейм 5m\n"
-"/signal ETH-USD 15m — Ethereum"
-)
+if text == "/start":
+        answer = (
+            "Привет! 👋\n"
+            "AI Market Signals PRO работает.\n\n"
+            "Команды:\n"
+            "/signal — BTC-USD, таймфрейм 5m\n"
+            "/signal ETH-USD 15m — Ethereum"
+        )
 
-elif text.startswith("/signal"):
-parts = text.split()
-symbol = parts[1].upper() if len(parts) > 1 else "BTC-USD"
-interval = parts[2] if len(parts) > 2 else "5m"
-answer = get_signal(symbol, interval)
+    elif text.startswith("/signal"):
+        parts = text.split()
+        symbol = parts[1].upper() if len(parts) > 1 else "BTC-USD"
+        interval = parts[2] if len(parts) > 2 else "5m"
+        answer = get_signal(symbol, interval)
 
-else:
-answer = "Используй /start или /signal"
-
+    else:
+        answer = "Используй /start или /signal"
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
     requests.post(
