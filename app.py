@@ -1,137 +1,143 @@
 import os
-import logging
 import requests
 from flask import Flask, request, jsonify
 
-logging.basicConfig(level=logging.INFO)
-log = logging.getLogger("market-bot")
-
-TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "").strip()
-TELEGRAM_API = f"https://api.telegram.org/bot{TOKEN}"
-BINANCE_API = "https://api.binance.com"
-
 app = Flask(__name__)
 
-def tg_send(chat_id, text):
-    if not TOKEN:
-        log.error("BOT_TOKEN is not configured")
-        return
-    try:
-        requests.post(
-            f"{TELEGRAM_API}/sendMessage",
-            json={"chat_id": chat_id, "text": text},
-            timeout=15,
-        ).raise_for_status()
-    except requests.RequestException:
-        log.exception("Telegram sendMessage failed")
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+WEBHOOK_SECRET = os.environ["WEBHOOK_SECRET"]
 
-def candles(symbol="BTCUSDT", interval="5m", limit=120):
-    r = requests.get(
-        f"{BINANCE_API}/api/v3/klines",
-        params={"symbol": symbol.upper(), "interval": interval, "limit": limit},
-        timeout=15,
+COINBASE_URL = "https://api.exchange.coinbase.com"
+
+
+def send_message(chat_id, text):
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    response = requests.post(
+        url,
+        json={"chat_id": chat_id, "text": text},
+        timeout=20
     )
-    r.raise_for_status()
-    return [float(row[4]) for row in r.json()]
+    response.raise_for_status()
 
-def ema(values, period):
-    alpha = 2 / (period + 1)
-    result = values[0]
-    for value in values[1:]:
-        result = alpha * value + (1 - alpha) * result
-    return result
 
-def rsi(values, period=14):
-    changes = [values[i] - values[i-1] for i in range(1, len(values))]
-    gains = [max(x, 0) for x in changes[-period:]]
-    losses = [max(-x, 0) for x in changes[-period:]]
-    avg_gain = sum(gains) / period
-    avg_loss = sum(losses) / period
+def get_signal(symbol="BTC-USD", interval="5m"):
+    intervals = {
+        "1m": 60,
+        "5m": 300,
+        "15m": 900,
+        "1h": 3600,
+        "6h": 21600,
+        "1d": 86400
+    }
+
+    if interval not in intervals:
+        raise ValueError("Неподдерживаемый таймфрейм")
+
+    response = requests.get(
+        f"{COINBASE_URL}/products/{symbol}/candles",
+        params={"granularity": intervals[interval]},
+        headers={"User-Agent": "MarketSignalsBot"},
+        timeout=20
+    )
+    response.raise_for_status()
+
+    candles = sorted(response.json(), key=lambda x: x[0])
+
+    if len(candles) < 30:
+        raise ValueError("Недостаточно рыночных данных")
+
+    closes = [float(c[4]) for c in candles]
+
+    ema9 = sum(closes[-9:]) / 9
+    ema21 = sum(closes[-21:]) / 21
+
+    changes = [
+        closes[i] - closes[i - 1]
+        for i in range(1, len(closes))
+    ]
+
+    gains = [max(x, 0) for x in changes[-14:]]
+    losses = [max(-x, 0) for x in changes[-14:]]
+
+    avg_gain = sum(gains) / 14
+    avg_loss = sum(losses) / 14
+
     if avg_loss == 0:
-        return 100.0
-    rs = avg_gain / avg_loss
-    return 100 - 100 / (1 + rs)
-
-def analyze(symbol="BTCUSDT", interval="5m"):
-    prices = candles(symbol, interval)
-    if len(prices) < 60:
-        raise ValueError("Недостаточно данных для анализа")
-    fast = ema(prices[-60:], 9)
-    slow = ema(prices[-60:], 21)
-    strength = rsi(prices)
-    last = prices[-1]
-
-    score = 0
-    score += 1 if fast > slow else -1
-    score += 1 if last > fast else -1
-    score += 1 if strength < 45 else (-1 if strength > 55 else 0)
-
-    if score >= 2:
-        direction = "CALL / вверх 🟢"
-    elif score <= -2:
-        direction = "PUT / вниз 🔴"
+        rsi = 100
     else:
-        direction = "НЕТ СИГНАЛА / ожидание ⚪"
+        rsi = 100 - (100 / (1 + avg_gain / avg_loss))
+
+    if ema9 > ema21 and rsi < 70:
+        direction = "CALL 🟢"
+    elif ema9 < ema21 and rsi > 30:
+        direction = "PUT 🔴"
+    else:
+        direction = "НЕТ СИГНАЛА ⚪"
 
     return (
-        f"📊 {symbol.upper()} · {interval}\n"
-        f"Цена: {last:.6g}\n"
-        f"RSI(14): {strength:.1f}\n"
-        f"EMA 9: {fast:.6g}\n"
-        f"EMA 21: {slow:.6g}\n\n"
-        f"Результат: {direction}\n"
-        f"Оценка совпадений: {abs(score)}/3\n\n"
-        "Это технический учебный сигнал, не гарантия результата. "
-        "Данные Binance не являются котировками BinoDex или OTC."
+        f"📊 AI MARKET SIGNALS PRO\n\n"
+        f"Актив: {symbol}\n"
+        f"Таймфрейм: {interval}\n"
+        f"Цена: {closes[-1]:.4f}\n"
+        f"RSI: {rsi:.2f}\n"
+        f"EMA 9: {ema9:.4f}\n"
+        f"EMA 21: {ema21:.4f}\n\n"
+        f"Сигнал: {direction}\n\n"
+        f"⚠️ Это технический индикатор, "
+        f"а не гарантия прибыльной сделки."
     )
 
-def handle_message(message):
-    chat = message.get("chat", {}).get("id")
-    text = (message.get("text") or "").strip()
-    if not chat:
-        return
-    if text in ("/start", "/help"):
-        tg_send(chat,
-            "🤖 AI Market Signals PRO — тестовая версия\n\n"
-            "Команды:\n"
-            "/signal — анализ BTCUSDT на 5m\n"
-            "/signal ETHUSDT 15m — анализ выбранной пары и таймфрейма\n\n"
-            "Пока доступны только спотовые криптоданные Binance. "
-            "Опционы, Forex и OTC не подключены."
-        )
-    elif text.startswith("/signal"):
-        parts = text.split()
-        symbol = parts[1].upper() if len(parts) > 1 else "BTCUSDT"
-        interval = parts[2] if len(parts) > 2 else "5m"
-        allowed = {"1m", "5m", "15m", "30m", "1h", "4h"}
-        if interval not in allowed:
-            tg_send(chat, "Таймфрейм: 1m, 5m, 15m, 30m, 1h или 4h.")
-            return
-        try:
-            tg_send(chat, analyze(symbol, interval))
-        except Exception as exc:
-            log.exception("Analysis failed")
-            tg_send(chat, f"Не удалось получить данные или выполнить анализ: {exc}")
-    else:
-        tg_send(chat, "Напиши /start для списка команд.")
 
-@app.get("/")
+@app.route("/")
 def home():
-    return jsonify({"status": "ok", "service": "AI Market Signals PRO", "mode": "webhook"})
+    return jsonify({
+        "service": "AI Market Signals PRO",
+        "status": "ok"
+    })
 
-@app.post("/telegram")
-def telegram_webhook():
-    if WEBHOOK_SECRET:
-        supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-        if supplied != WEBHOOK_SECRET:
-            return "forbidden", 403
+
+@app.route("/telegram", methods=["POST"])
+def telegram():
+    if request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token"
+    ) != WEBHOOK_SECRET:
+        return "Forbidden", 403
+
     update = request.get_json(silent=True) or {}
-    message = update.get("message") or update.get("edited_message")
-    if message:
-        handle_message(message)
-    return "ok", 200
+    message = update.get("message", {})
+    chat = message.get("chat", {})
+    chat_id = chat.get("id")
+    text = message.get("text", "").strip()
 
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "10000"))
-    app.run(host="0.0.0.0", port=port)
+    if not chat_id:
+        return "OK", 200
+
+    try:
+        if text == "/start":
+            answer = (
+                "Привет! 👋\n"
+                "AI Market Signals PRO работает.\n\n"
+                "Команда /signal — получить сигнал.\n"
+                "Пример: /signal ETH-USD 15m"
+            )
+
+        elif text.startswith("/signal"):
+            parts = text.split()
+            symbol = parts[1].upper() if len(parts) > 1 else "BTC-USD"
+            interval = parts[2] if len(parts) > 2 else "5m"
+            answer = get_signal(symbol, interval)
+
+        else:
+            answer = "Используй /start или /signal"
+
+        send_message(chat_id, answer)
+
+    except Exception as error:
+        print("ERROR:", repr(error))
+        send_message(
+            chat_id,
+            "Не удалось получить рыночные данные. "
+            "Попробуй позже или проверь название актива и таймфрейм."
+        )
+
+    return "OK", 200
