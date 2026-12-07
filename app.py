@@ -9,7 +9,81 @@ WEBHOOK_SECRET = os.environ["WEBHOOK_SECRET"]
 
 COINBASE_URL = "https://api.exchange.coinbase.com"
 
+def get_signal(symbol="BTC-USD", interval="5m"):
+    intervals = {
+        "1m": 60,
+        "5m": 300,
+        "15m": 900,
+        "1h": 3600,
+        "6h": 21600,
+        "1d": 86400
+    }
 
+    if interval not in intervals:
+        return "Неподдерживаемый таймфрейм."
+
+    response = requests.get(
+        f"{COINBASE_URL}/products/{symbol}/candles",
+        params={"granularity": intervals[interval]},
+        timeout=20
+    )
+    response.raise_for_status()
+
+    candles = sorted(response.json(), key=lambda x: x[0])
+    closes = [float(c[4]) for c in candles]
+
+    if len(closes) < 30:
+        return "Недостаточно рыночных данных."
+
+    def calculate_ema(values, period):
+        multiplier = 2 / (period + 1)
+        ema = sum(values[:period]) / period
+
+        for price in values[period:]:
+            ema = (price - ema) * multiplier + ema
+
+        return ema
+
+    ema9 = calculate_ema(closes, 9)
+    ema21 = calculate_ema(closes, 21)
+
+    changes = [
+        closes[i] - closes[i - 1]
+        for i in range(1, len(closes))
+    ]
+
+    gains = [max(change, 0) for change in changes[-14:]]
+    losses = [max(-change, 0) for change in changes[-14:]]
+
+    avg_gain = sum(gains) / 14
+    avg_loss = sum(losses) / 14
+
+    if avg_loss == 0:
+        rsi = 100
+    else:
+        rsi = 100 - (100 / (1 + avg_gain / avg_loss))
+
+    price = closes[-1]
+
+    if price > ema9 > ema21 and rsi < 70:
+        signal = "CALL 🟢"
+    elif price < ema9 < ema21 and rsi > 30:
+        signal = "PUT 🔴"
+    else:
+        signal = "НЕТ СИГНАЛА ⚪"
+
+    return (
+        "📊 AI MARKET SIGNALS PRO\n\n"
+        f"Актив: {symbol}\n"
+        f"Таймфрейм: {interval}\n"
+        f"Цена: {price:.5f}\n"
+        f"RSI: {rsi:.2f}\n"
+        f"EMA 9: {ema9:.5f}\n"
+        f"EMA 21: {ema21:.5f}\n\n"
+        f"Сигнал: {signal}\n\n"
+        "⚠️ Индикатор не гарантирует прибыль."
+    )
+    
 @app.route("/")
 def home():
     return jsonify({
