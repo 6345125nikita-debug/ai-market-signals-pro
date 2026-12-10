@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
-from flask import Flask, request
+from flask import Flask, request, jsonify, render_template
 
 # ============================================================
 # AI Market Signals PRO v6
@@ -81,6 +81,16 @@ scanner_subscribers = set()
 scanner_thread_started = False
 scanner_thread_lock = threading.Lock()
 db_lock = threading.RLock()
+
+# Web dashboard runtime state. Values are populated only by successful market-data analysis.
+WEB_SCANNER_ENABLED = os.getenv("WEB_SCANNER_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+dashboard_lock = threading.RLock()
+dashboard_pairs = {}
+scanner_last_started = None
+scanner_last_finished = None
+scanner_last_error = None
+scanner_last_success = None
+
 
 
 def moscow_now():
@@ -582,9 +592,13 @@ def broadcast(text):
 
 def auto_scan_cycle():
     with state_lock:
-        active = bool(scanner_subscribers)
+        active = bool(scanner_subscribers) or WEB_SCANNER_ENABLED
     if not active:
         return
+    global scanner_last_started, scanner_last_finished, scanner_last_error
+    with dashboard_lock:
+        scanner_last_started = time.time()
+        scanner_last_error = None
     logger.info("Starting all-pairs scan (%d pairs)", len(PAIRS))
     for symbol in PAIRS:
         try:
@@ -597,10 +611,27 @@ def auto_scan_cycle():
                 logger.warning("Not enough aggregated 5m candles for %s", symbol)
                 continue
             result = evaluate(symbol, "1m", main_candles=candles, confirm_candles=confirm)
+            now = time.time()
+            expiry = choose_expiration(result) if result["signal"] in ("CALL", "PUT") else None
+            with dashboard_lock:
+                dashboard_pairs[symbol] = {
+                    "symbol": symbol,
+                    "price": result["main"]["price"],
+                    "signal": result["signal"],
+                    "score": result["score"],
+                    "timeframe": "1m",
+                    "expiry_minutes": expiry,
+                    "adx": result["main"]["adx"],
+                    "rsi": result["main"]["rsi"],
+                    "candle_time": result["main"]["candle_time"],
+                    "updated_at": now,
+                    "reason": result["reason"],
+                }
+            with dashboard_lock:
+                global scanner_last_success
+                scanner_last_success = now
             if result["signal"] not in ("CALL", "PUT"):
                 continue
-            expiry = choose_expiration(result)
-            now = time.time()
             entry_at = now + SIGNAL_LEAD_SECONDS
             try:
                 candle_ts = result["main"]["candle_time"]
@@ -616,8 +647,12 @@ def auto_scan_cycle():
                 is_new = cur.rowcount == 1
             if is_new:
                 broadcast(signal_message(result, entry_at, expiry))
-        except Exception:
+        except Exception as exc:
+            with dashboard_lock:
+                scanner_last_error = f"{symbol}: {str(exc)[:240]}"
             logger.exception("Auto scan failed for %s", symbol)
+    with dashboard_lock:
+        scanner_last_finished = time.time()
     logger.info("All-pairs scan finished")
 
 
@@ -864,6 +899,42 @@ def start_scheduler_once():
 
 
 @app.route("/", methods=["GET"])
+def dashboard_home():
+    return render_template("index.html")
+
+
+@app.route("/api/dashboard", methods=["GET"])
+def dashboard_data():
+    used, remaining, safe_remaining = api_usage_snapshot()
+    with dashboard_lock:
+        pairs = [dashboard_pairs.get(symbol, {"symbol": symbol, "price": None,
+                 "signal": "WAITING", "score": None, "timeframe": "1m",
+                 "expiry_minutes": None, "updated_at": None, "candle_time": None})
+                 for symbol in PAIRS]
+        started = scanner_last_started
+        finished = scanner_last_finished
+        last_success = scanner_last_success
+        last_error = scanner_last_error
+    return jsonify({
+        "service": "AI Market Signals PRO",
+        "mode": "live" if TWELVE_DATA_API_KEY else "not_configured",
+        "scanner_enabled": WEB_SCANNER_ENABLED or bool(scanner_subscribers),
+        "scanner_running": bool(started and (finished is None or started > finished)),
+        "last_scan_started": started,
+        "last_scan_finished": finished,
+        "last_success": last_success,
+        "last_error": last_error,
+        "api": {"used_last_60s": used, "limit": API_LIMIT_PER_MINUTE,
+                "remaining": remaining, "safe_remaining": safe_remaining,
+                "key_configured": bool(TWELVE_DATA_API_KEY)},
+        "pairs": pairs,
+        "server_time": time.time(),
+        "timeframes": list(TIMEFRAMES.keys()),
+        "expirations_minutes": list(EXPIRATIONS_MINUTES),
+    })
+
+
+@app.route("/health", methods=["GET"])
 def health():
     return {
         "status": "ok",
